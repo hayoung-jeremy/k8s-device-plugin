@@ -451,13 +451,30 @@ func findPidToSignal(f *Flags) (int, error) {
 	for _, p := range procs {
 		cmdline, err := p.CmdLine()
 		if err != nil {
+			if shouldSkipProcCmdlineError(err) {
+				continue
+			}
 			return -1, fmt.Errorf("error getting cmdline: %v", err)
 		}
-		if cmdline[0] == f.ProcessToSignal {
+		if processCommandMatches(cmdline, f.ProcessToSignal) {
 			return p.PID, nil
 		}
 	}
 	return -1, fmt.Errorf("no process found")
+}
+
+func shouldSkipProcCmdlineError(err error) bool {
+	// A process can exit after AllProcs enumerates it but before CmdLine opens
+	// /proc/<pid>/cmdline. That stale entry must not abort the whole scan.
+	return os.IsNotExist(err)
+}
+
+func processCommandMatches(cmdline []string, target string) bool {
+	if len(cmdline) == 0 {
+		return false
+	}
+	return cmdline[0] == target ||
+		filepath.Base(cmdline[0]) == filepath.Base(target)
 }
 
 func fileExists(filename string) (bool, error) {
