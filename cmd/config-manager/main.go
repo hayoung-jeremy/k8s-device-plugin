@@ -17,12 +17,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/prometheus/procfs"
 	cli "github.com/urfave/cli/v2"
@@ -47,7 +49,12 @@ const (
 	DefaultSignal          = int(syscall.SIGHUP)
 	DefaultProcessToSignal = "nvidia-device-plugin"
 	DefaultConfigLabel     = "nvidia.com/device-plugin.config"
+
+	processSignalFindAttempts = 50
+	processSignalFindInterval = 100 * time.Millisecond
 )
+
+var errNoProcessFound = errors.New("no process found")
 
 // These constants represent the various FallbackStrategies that are possible
 const (
@@ -432,7 +439,13 @@ func updateSymlink(config string, f *Flags) (bool, error) {
 }
 
 func signalProcess(f *Flags) error {
-	pid, err := findPidToSignal(f)
+	pid, err := findPidToSignalWithRetry(
+		f,
+		processSignalFindAttempts,
+		processSignalFindInterval,
+		findPidToSignal,
+		time.Sleep,
+	)
 	if err != nil {
 		return fmt.Errorf("error finding pid: %v", err)
 	}
@@ -441,6 +454,26 @@ func signalProcess(f *Flags) error {
 		return fmt.Errorf("error sending signal: %v", err)
 	}
 	return nil
+}
+
+func findPidToSignalWithRetry(
+	f *Flags,
+	attempts int,
+	interval time.Duration,
+	find func(*Flags) (int, error),
+	sleep func(time.Duration),
+) (int, error) {
+	for attempt := 1; attempt <= attempts; attempt++ {
+		pid, err := find(f)
+		if err == nil {
+			return pid, nil
+		}
+		if !errors.Is(err, errNoProcessFound) || attempt == attempts {
+			return -1, err
+		}
+		sleep(interval)
+	}
+	return -1, errNoProcessFound
 }
 
 func findPidToSignal(f *Flags) (int, error) {
@@ -460,7 +493,7 @@ func findPidToSignal(f *Flags) (int, error) {
 			return p.PID, nil
 		}
 	}
-	return -1, fmt.Errorf("no process found")
+	return -1, errNoProcessFound
 }
 
 func shouldSkipProcCmdlineError(err error) bool {
