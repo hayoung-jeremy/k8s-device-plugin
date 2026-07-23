@@ -114,6 +114,11 @@ spec:
         - image: {{ include "nvidia-device-plugin.fullimage" . }}
           name: mps-control-daemon-sidecar
           command: ["config-manager"]
+          # The sidecar must signal the privileged MPS daemon after a
+          # per-node config change. Without matching privileges, SIGHUP fails
+          # with EPERM and the DaemonSet remains permanently unready.
+          securityContext:
+            privileged: true
           env:
           - name: ONESHOT
             value: "false"
