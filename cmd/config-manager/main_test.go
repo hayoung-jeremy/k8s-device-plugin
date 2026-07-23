@@ -15,6 +15,117 @@ import (
 	"time"
 )
 
+func receiveConfig(t *testing.T, result <-chan string) string {
+	t.Helper()
+	select {
+	case value := <-result:
+		return value
+	case <-time.After(time.Second):
+		t.Fatal("Get did not return")
+		return ""
+	}
+}
+
+func assertConfigBlocked(t *testing.T, result <-chan string) {
+	t.Helper()
+	select {
+	case value := <-result:
+		t.Fatalf("Get returned unexpectedly with %q", value)
+	case <-time.After(25 * time.Millisecond):
+	}
+}
+
+func TestSyncableConfigGetWaitsForFirstWatchEvent(t *testing.T) {
+	config := NewSyncableConfig(&Flags{})
+	result := make(chan string, 1)
+
+	go func() {
+		result <- config.Get()
+	}()
+
+	assertConfigBlocked(t, result)
+
+	config.Set("mps-3d-2way")
+
+	if value := receiveConfig(t, result); value != "mps-3d-2way" {
+		t.Fatalf("Get returned %q, want mps-3d-2way", value)
+	}
+}
+
+func TestSyncableConfigEmptyFirstWatchEvent(t *testing.T) {
+	t.Run("set before get", func(t *testing.T) {
+		config := NewSyncableConfig(&Flags{})
+		config.Set("")
+
+		result := make(chan string, 1)
+		go func() {
+			result <- config.Get()
+		}()
+
+		if value := receiveConfig(t, result); value != "" {
+			t.Fatalf("Get returned %q, want empty config", value)
+		}
+	})
+
+	t.Run("get before set", func(t *testing.T) {
+		config := NewSyncableConfig(&Flags{})
+		result := make(chan string, 1)
+		go func() {
+			result <- config.Get()
+		}()
+
+		assertConfigBlocked(t, result)
+		config.Set("")
+
+		if value := receiveConfig(t, result); value != "" {
+			t.Fatalf("Get returned %q, want empty config", value)
+		}
+	})
+}
+
+func TestSyncableConfigIgnoresSpuriousWakeup(t *testing.T) {
+	config := NewSyncableConfig(&Flags{})
+	result := make(chan string, 1)
+	go func() {
+		result <- config.Get()
+	}()
+
+	assertConfigBlocked(t, result)
+
+	config.mutex.Lock()
+	config.cond.Broadcast()
+	config.mutex.Unlock()
+
+	assertConfigBlocked(t, result)
+	config.Set("mps-qa")
+
+	if value := receiveConfig(t, result); value != "mps-qa" {
+		t.Fatalf("Get returned %q, want mps-qa", value)
+	}
+}
+
+func TestSyncableConfigCoalescesIdenticalValues(t *testing.T) {
+	config := NewSyncableConfig(&Flags{})
+	config.Set("mps-qa")
+	if value := config.Get(); value != "mps-qa" {
+		t.Fatalf("Get returned %q, want mps-qa", value)
+	}
+
+	result := make(chan string, 1)
+	go func() {
+		result <- config.Get()
+	}()
+
+	assertConfigBlocked(t, result)
+	config.Set("mps-qa")
+	assertConfigBlocked(t, result)
+
+	config.Set("mps-3d-2way")
+	if value := receiveConfig(t, result); value != "mps-3d-2way" {
+		t.Fatalf("Get returned %q, want mps-3d-2way", value)
+	}
+}
+
 func TestProcessCommandMatches(t *testing.T) {
 	tests := []struct {
 		name    string

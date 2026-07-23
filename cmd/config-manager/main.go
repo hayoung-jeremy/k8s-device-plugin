@@ -81,15 +81,15 @@ type Flags struct {
 	ProcessToSignal    string
 }
 
-// SyncableConfig is used to synchronize on changes to a configuration value
-// That is, callers of Get() will block until a call to Set() is made.
-// Multiple calls to Set() do not queue, meaning that only calls to Get() made
-// *before* a call to Set() will be notified.
+// SyncableConfig is used by a single reader to synchronize on changes to a
+// configuration value. Get blocks until the first Set, including Set(""), and
+// then blocks until the value changes. Repeated identical values are coalesced.
 type SyncableConfig struct {
-	cond     *sync.Cond
-	mutex    sync.Mutex
-	current  string
-	lastRead *string
+	cond        *sync.Cond
+	mutex       sync.Mutex
+	current     string
+	initialized bool
+	lastRead    *string
 }
 
 // NewSyncableConfig creates a new SyncableConfig
@@ -105,6 +105,7 @@ func (m *SyncableConfig) Set(value string) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	m.current = value
+	m.initialized = true
 	m.cond.Broadcast()
 }
 
@@ -113,7 +114,7 @@ func (m *SyncableConfig) Set(value string) {
 func (m *SyncableConfig) Get() string {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	if m.lastRead != nil && *m.lastRead == m.current {
+	for !m.initialized || (m.lastRead != nil && *m.lastRead == m.current) {
 		m.cond.Wait()
 	}
 	val := m.current
